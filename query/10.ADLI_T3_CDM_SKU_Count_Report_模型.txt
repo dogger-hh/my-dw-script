@@ -1,0 +1,98 @@
+WITH active_sku AS (
+  SELECT 
+    CONCAT(LEFT(c.year_months, 4), '-', RIGHT(c.year_months, 2)) AS year_month,
+    c.month_shortnm,
+    b.product_source AS source_type,
+    b.brand_type,
+    b.product_class AS article_class,
+    SUM(a.net_sales) net_sales,
+    SUM(a.sales_qty) sales_num,
+    b.item_category  AS category,
+    b.item_subcategory AS sub_category,
+    COUNT(DISTINCT b.pk_item_code) count_tm
+FROM 
+    qbi.smt_summary_margin_di a
+  JOIN 
+    qbi.dim_date_df c 
+    ON a.fk_pk_date = c.pk_date_id
+  JOIN 
+    qbi.dim_item_df b 
+    ON a.fk_pk_item_code = b.pk_item_code 
+WHERE 
+  (
+    (
+      b.product_class IN ('Core Range', 'Seasonal')
+      AND a.fk_pk_item_code NOT IN (
+        '10002019', '10002020', '10002021', 
+        '10003861', '10003862', '10004103', '10004389'
+      )
+      -- AND d.purchase_status != 'Block'
+      AND a.fk_pk_date = LAST_DAY(STR_TO_DATE(c.year_months, '%Y%m'))
+      AND a.net_sales > 0
+    )
+    OR
+    (
+      b.product_class = 'Specials'
+      AND (
+        (
+          CAST(SUBSTRING(c.year_months, 5, 2) AS INT) BETWEEN 1 AND 6
+          AND a.fk_pk_date BETWEEN 
+            CONCAT(CAST(LEFT(c.year_months, 4) AS INT) - 1, '0101')
+            AND CONCAT(CAST(LEFT(c.year_months, 4) AS INT) - 1, '1231')
+          AND a.net_sales > 0
+        )
+        OR
+        (
+          CAST(SUBSTRING(c.year_months, 5, 2) AS INT) BETWEEN 7 AND 12
+          AND a.fk_pk_date BETWEEN 
+            CONCAT(CAST(LEFT(c.year_months, 4) AS INT) - 1, '0701')
+            AND CONCAT(LEFT(c.year_months, 4), '0630')
+          AND a.net_sales > 0
+        )
+      )
+    )
+  )
+  and b.is_valid = 1
+  and c.is_valid = 1
+GROUP BY 
+  b.product_source, 
+  b.brand_type, 
+  b.product_class, 
+  c.month_shortnm,
+  b.item_category,
+  b.item_subcategory 
+ORDER BY 
+  c.year_months DESC
+),
+store_item_daily AS (
+  SELECT
+    CONCAT(m.fk_pk_date, m.fk_pk_merchant_code) AS store_day,
+    m.fk_pk_date AS fk_pk_date,
+    m.fk_pk_merchant_code AS pk_merchant_code,
+    b.product_source as source_type,b.brand_type
+FROM
+    qbi.smt_metabase_dimension m
+JOIN (
+    SELECT 
+        a.fk_pk_date,
+        a.fk_pk_merchant_code,
+        b.product_source ,b.brand_type
+    FROM
+        qbi.smt_summary_margin_di a
+    JOIN qbi.dim_item_df b ON a.fk_pk_item_code = b.pk_item_code
+    WHERE a.is_valid = 1 AND b.is_valid = 1
+) b ON m.fk_pk_date = b.fk_pk_date AND m.fk_pk_merchant_code = b.fk_pk_merchant_code
+WHERE
+    m.is_valid = 1
+    AND m.available_count_flag = 1
+),
+store_daily AS (
+  SELECT LEFT(fk_pk_date, 7) AS year_month ,brand_type,source_type,COUNT(DISTINCT store_day) AS store_day FROM store_item_daily
+  GROUP BY LEFT(fk_pk_date, 7),source_type,brand_type ORDER BY LEFT(fk_pk_date, 7) DESC
+)
+
+SELECT b.*,a.store_day 
+FROM store_daily a 
+LEFT JOIN active_sku b 
+ON a.year_month = b.year_month AND a.source_type = b.source_type AND a.brand_type = b.brand_type
+ORDER BY a.year_month DESC
